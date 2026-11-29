@@ -28,8 +28,10 @@ and this file executable:
 REPO_DIR defaults to this script's own directory (deploy weather.cgi inside
 the checkout, alongside trmnl_report.py). Override with WEATHER_CIRCLES_DIR
 if you keep them apart. Cache location defaults to a temp dir; override with
-WEATHER_CIRCLES_CACHE. Neither is settable by a client -- Apache only exposes
-request data as HTTP_*/QUERY_STRING.
+WEATHER_CIRCLES_CACHE. Set WEATHER_CIRCLES_LOG_DIR to keep a usage log there
+(see _log_usage; summarise it with usage_report.py). None of these is
+settable by a client -- Apache only exposes request data as
+HTTP_*/QUERY_STRING.
 """
 import fcntl
 import hashlib
@@ -62,6 +64,12 @@ CACHE_DIR = (os.environ.get("WEATHER_CIRCLES_CACHE")
 # anyone to exhaust the worker pool. Excess requests get a fast 503 (or a stale
 # cache entry) instead of a slow worker.
 MAX_UPSTREAM = 4
+
+# Usage log: one JSON line per request in LOG_DIR/usage-YYYY-MM.jsonl. Off
+# unless the server sets WEATHER_CIRCLES_LOG_DIR. Request fields are cut to
+# LOG_FIELD_MAX so a hostile query string can't make lines arbitrarily long.
+LOG_DIR       = os.environ.get("WEATHER_CIRCLES_LOG_DIR")
+LOG_FIELD_MAX = 120
 
 # `name` is reflected into payload["location"], which the Liquid templates
 # render as raw markup -- Liquid's {{ }} does not escape, and the templates
@@ -178,8 +186,45 @@ def _acquire_slot():
     return None
 
 
+# ── Usage log ──────────────────────────────────────────────────────────
+# Apache's access log only lasts as long as its rotation (two weeks on a
+# stock Ubuntu install), and this keeps a longer record of which locations
+# and settings the plugin is polled with. Client IPs are left out on
+# purpose: TRMNL's cloud polls from its own servers, so there the IP says
+# nothing about who is behind it, and for a self-hosted server it is
+# someone's home address. Coordinates are rounded to 2dp (about 1 km) for
+# the same reason.
+_usage = {}
+
+
+def _note(**fields):
+    _usage.update((k, v) for k, v in fields.items() if v is not None)
+
+
+def _log_usage():
+    if not LOG_DIR:
+        return
+    try:
+        now  = time.gmtime()
+        line = json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", now), **_usage},
+                          ensure_ascii=False, separators=(",", ":")) + "\n"
+        path = os.path.join(LOG_DIR, time.strftime("usage-%Y-%m.jsonl", now))
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+        try:
+            # A single write to an O_APPEND fd, so concurrent requests'
+            # lines land whole rather than interleaved.
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print(f"weather.cgi: usage log failed: {e}", file=sys.stderr)
+
+
 # ── Output ─────────────────────────────────────────────────────────────
 def _respond(status, extra, body):
+    _note(status=int(status.split()[0]) if status else 200,
+          cache=next((h[len("X-Cache: "):] for h in extra
+                      if h.startswith("X-Cache: ")), None))
     head = ([f"Status: {status}"] if status else []) + [
         "Content-Type: application/json",
         "X-Content-Type-Options: nosniff",
@@ -195,9 +240,16 @@ def _serve_cached(body, headers):
 
 def main():
     qs      = urllib.parse.parse_qs(os.environ.get("QUERY_STRING", ""))
+    # Logged as sent, before validation, so a 400 still records what came in.
+    # Valid coordinates then replace their raw text with a rounded value.
+    _note(ua=os.environ.get("HTTP_USER_AGENT", "")[:LOG_FIELD_MAX] or None,
+          **{k: (_param(qs, k) or "")[:LOG_FIELD_MAX] or None
+             for k in ("q", "lat", "lon", "name", "tz", "days", "hours", "rolling")})
     q       = _clean_q(_param(qs, "q"))
     lat     = _coord(_param(qs, "lat"), 90, "lat")
+    _note(lat=None if lat is None else round(lat, 2))
     lon     = _coord(_param(qs, "lon"), 180, "lon")
+    _note(lon=None if lon is None else round(lon, 2))
     name    = _clean_name(_param(qs, "name"))
     tz      = _clean_tz(_param(qs, "tz"))
     hours   = _param(qs, "hours")
@@ -237,6 +289,10 @@ def main():
         except ValueError as e:                    # geocode found nothing
             raise BadRequest("no location found for that query") from e
         slots   = None if rolling else tr.resolve_slots(days_count, hours)
+        # What the request resolved to. Only known on a miss; a cache hit
+        # never looks the location up, and the report carries it across.
+        _note(loc={"name": rname, "lat": round(rlat, 2), "lon": round(rlon, 2)},
+              slots=list(slots) if slots else None)
         data    = tr.fetch(rlat, rlon, rtz)
         payload = tr.build_payload(data, rname, days_count, slots, rolling=rolling)
         body    = json.dumps(payload, separators=(",", ":")).encode()
@@ -266,3 +322,5 @@ except Exception:                                  # noqa: BLE001
     traceback.print_exc(file=sys.stderr)
     _respond("502 Bad Gateway", ["Cache-Control: no-store"],
              b'{"error":"weather data unavailable"}')
+finally:
+    _log_usage()
