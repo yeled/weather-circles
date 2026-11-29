@@ -9,7 +9,8 @@ Point a TRMNL polling plugin at e.g.:
     .../weather.cgi                                  (defaults to London)
     .../weather.cgi?days=1&hours=6,9,12,15,18,21,0,3  (1-day/8-slot, custom hours)
     .../weather.cgi?days=2&hours=7,11,15,19           (2-day/4-slot, custom hours)
-    .../weather.cgi?rolling=1                         (rolling now..+2h slots; hours ignored)
+    .../weather.cgi?rolling=1                         (rolling now..+2h slots; hours ignored;
+                                                       rolling=true works too)
 
 Returns the unwrapped days[] JSON the Liquid layouts expect.
 
@@ -201,7 +202,9 @@ def main():
     name    = _clean_name(_param(qs, "name"))
     tz      = _clean_tz(_param(qs, "tz"))
     hours   = _param(qs, "hours")
-    rolling = _param(qs, "rolling") == "1"
+    # The plugin's select sends "1", but a self-hosted Terminus server has
+    # been seen sending "true" for the same setting.
+    rolling = (_param(qs, "rolling") or "").lower() in ("1", "true")
     days    = _param(qs, "days")
     days_count = int(days) if days in ("1", "2") else DAYS
 
