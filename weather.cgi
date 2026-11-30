@@ -47,13 +47,21 @@ REPO_DIR = (os.environ.get("WEATHER_CIRCLES_DIR")
             or os.path.dirname(os.path.abspath(__file__)))
 DAYS = 2
 
-# TRMNL devices poll on a ~15 minute cycle and the underlying data is hourly,
-# so anything within CACHE_TTL is served off disk without touching Open-Meteo.
-# Past that, an entry is still kept as a fallback for CACHE_GRACE: a slightly
+# Responses are cached per request, and each device polls with its own
+# settings every 15 minutes or more, so a device almost never hits an entry
+# inside CACHE_TTL. That only helps a client that retries, or several devices
+# sending the same request. What the response cache is really for is
+# CACHE_GRACE: past the TTL an entry is kept as a fallback, since a slightly
 # old forecast beats a 502 on a screen that just wants something to draw.
 CACHE_TTL     = 300
 CACHE_GRACE   = 86400
 CACHE_VERSION = "1"       # bump when the payload shape changes
+
+# A place name resolves to the same coordinates for good, so lookups are
+# cached for far longer than forecasts. That takes a poll from two upstream
+# calls to one. A lookup that fails after GEOCODE_TTL falls back to the
+# expired answer rather than failing the request.
+GEOCODE_TTL = 7 * 86400
 CACHE_DIR = (os.environ.get("WEATHER_CIRCLES_CACHE")
              or os.path.join(tempfile.gettempdir(), "weather-circles-cache"))
 
@@ -78,7 +86,7 @@ os.chdir(REPO_DIR)
 
 import trmnl_report as tr                          # noqa: E402
 
-tr.UPSTREAM_TIMEOUT = 5    # 2 sequential calls -> 10s worst case, not 30s
+tr.UPSTREAM_TIMEOUT = 5    # at most 2 sequential calls -> 10s worst case, not 30s
 
 
 class BadRequest(ValueError):
@@ -123,10 +131,10 @@ def _clean_q(raw):
 
 
 # ── Response cache ─────────────────────────────────────────────────────
-def _cache_path(parts):
+def _cache_path(parts, prefix=""):
     key = hashlib.sha256(
         "\0".join([CACHE_VERSION] + [p or "" for p in parts]).encode()).hexdigest()
-    return os.path.join(CACHE_DIR, f"{key}.json")
+    return os.path.join(CACHE_DIR, f"{prefix}{key}.json")
 
 
 def _cache_read(path, max_age):
@@ -150,6 +158,48 @@ def _cache_write(path, body):
         os.replace(tmp, path)      # atomic: readers see the old or new file
     except OSError as e:
         print(f"weather.cgi: cache write failed: {e}", file=sys.stderr)
+
+
+def _cached_lookup(path, max_age):
+    """A cached (lat, lon, label, tz), or None if missing, too old or bad."""
+    hit = _cache_read(path, max_age)
+    try:
+        found = json.loads(hit[0]) if hit else None
+    except ValueError:
+        return None
+    return tuple(found) if isinstance(found, list) and len(found) == 4 else None
+
+
+def _geocode_cached(query):
+    """tr.geocode with an on-disk cache keyed on the exact query string.
+
+    "No such place" isn't cached: a client can send endless made-up names,
+    and caching those would only fill the disk.
+    """
+    # Own prefix, so no request (q can hold any bytes) maps onto a lookup.
+    path = _cache_path((query,), prefix="geocode-")
+    found = _cached_lookup(path, GEOCODE_TTL)
+    if found:
+        return found
+    try:
+        found = _upstream_geocode(query)
+    except ValueError:                             # no such place
+        raise
+    except Exception as e:                         # noqa: BLE001 -- upstream
+        old = _cached_lookup(path, math.inf)
+        if old is None:
+            raise
+        print(f"weather.cgi: geocode failed, using expired lookup: {e!r}",
+              file=sys.stderr)
+        return old
+    _cache_write(path, json.dumps(found).encode())
+    return found
+
+
+# resolve_location() calls the module-level geocode, so swapping it here
+# caches every lookup without changing trmnl_report.
+_upstream_geocode = tr.geocode
+tr.geocode = _geocode_cached
 
 
 _UNLIMITED = object()      # couldn't set up locking; proceed without a cap
