@@ -115,4 +115,40 @@ real rate limit in front — `mod_ratelimit`, `mod_qos`, or a fail2ban jail on
 the access log. Open-Meteo's free tier is rate-limited per IP, so an
 unthrottled endpoint gets *your server* blocked, not the attacker.
 
+### Usage log
+
+Apache's access log only goes back as far as its rotation. For a longer
+record of which locations and settings the plugin is polled with, point
+`WEATHER_CIRCLES_LOG_DIR` at a directory the Apache user can write to, outside
+the docroot:
+
+```bash
+sudo install -d -o www-data -g adm -m 0750 /var/log/weather-circles
+```
+
+```apache
+<Directory /var/www/html/weather-circles>
+    ...
+    SetEnv WEATHER_CIRCLES_LOG_DIR /var/log/weather-circles
+</Directory>
+```
+
+Each request appends one JSON line to `usage-YYYY-MM.jsonl` there: the query
+parameters as sent (cut to 120 characters), the user agent, status, cache
+result, and on a cache miss what the location resolved to and which slot hours
+were used. Client IPs aren't recorded, and coordinates are rounded to 2dp. It
+comes to about 1 MB a month at a few hundred polls a day. If the directory
+can't be written, the request is still served and the error goes to Apache's
+error log.
+
+`usage_report.py` summarises it, one row per location and polling client
+(TRMNL cloud, a self-hosted Larapaper or Terminus server, or the raw user
+agent), with first and last seen, the median poll interval, the latest
+settings, and whether custom hours were honoured:
+
+```bash
+sudo ./usage_report.py                      # reads /var/log/weather-circles
+sudo ./usage_report.py --since 2026-11-01
+```
+
 Only stdlib is required (Python 3, headless Chrome only for local PNG previews).
