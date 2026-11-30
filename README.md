@@ -60,7 +60,9 @@ The TRMNL plugin's **Location**, **Forecast Range**, **Forecast Hours**, and
 
    ```apache
    <Directory /var/www/html/weather-circles>
-       Options +ExecCGI
+       # -Indexes: Debian/Ubuntu's stock /var/www config turns directory
+       # listings on, and they'd show the directory's files to anyone.
+       Options +ExecCGI -Indexes
        AddHandler cgi-script .cgi
        # only needed if weather.cgi is NOT alongside trmnl_report.py:
        SetEnv WEATHER_CIRCLES_DIR /path/to/checkout

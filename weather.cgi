@@ -23,7 +23,7 @@ Apache error log instead.
 Requires CGI enabled in Apache (mod_cgi/mod_cgid, ExecCGI on the directory)
 and this file executable:
 
-    Options +ExecCGI
+    Options +ExecCGI -Indexes
     AddHandler cgi-script .cgi
 
 REPO_DIR defaults to this script's own directory (deploy weather.cgi inside
