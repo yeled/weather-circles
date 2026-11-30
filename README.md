@@ -103,10 +103,15 @@ The TRMNL plugin's **Location**, **Forecast Range**, **Forecast Hours**, and
 
 ### Rate limiting
 
-The endpoint is public and unauthenticated, and each miss costs two upstream
-calls to Open-Meteo. It defends itself as far as a CGI can: responses are
-cached for 5 minutes in a temp dir (override with `WEATHER_CIRCLES_CACHE`),
-at most 4 requests may be fetching upstream at once — the rest get a `503`
+The endpoint is public and unauthenticated, and each miss costs upstream
+calls to Open-Meteo: one for the forecast, plus one to look up the place name
+the first time it's seen. It defends itself as far as a CGI can. Place-name
+lookups are cached for a week and responses for 5 minutes, in a temp dir
+(override with `WEATHER_CIRCLES_CACHE`). A device polls with its own settings
+every 15 minutes or more, so that 5-minute response cache rarely saves a
+forecast call. It exists mainly to have a recent answer to fall back on when
+Open-Meteo fails: an entry is kept for 24 hours for that.
+At most 4 requests may be fetching upstream at once — the rest get a `503`
 with `Retry-After`, or a stale cache entry if one exists — and upstream
 timeouts are 5s so no request can hold a worker for long. `X-Cache` on the
 response says `hit`, `miss` or `stale`.
