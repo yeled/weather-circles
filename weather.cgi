@@ -280,20 +280,23 @@ def main():
                         ["Retry-After: 30", "Cache-Control: no-store"],
                         b'{"error":"busy, try again shortly"}')
 
+    step = "place-name lookup"     # which call an upstream failure came from
     try:
         try:
             rlat, rlon, rname, rtz = tr.resolve_location(
                 q=q, lat=lat, lon=lon, name=name, tz=tz)
+            step = "forecast"
         except ValueError as e:                    # geocode found nothing
             raise BadRequest("no location found for that query") from e
         slots   = None if rolling else tr.resolve_slots(days_count, hours)
         data    = tr.fetch(rlat, rlon, rtz)
+        step    = "building the payload"
         payload = tr.build_payload(data, rname, days_count, slots, rolling=rolling)
         body    = json.dumps(payload, separators=(",", ":")).encode()
     except BadRequest:
         raise
     except Exception as e:                         # noqa: BLE001 -- upstream
-        print(f"weather.cgi: upstream failed: {e!r}", file=sys.stderr)
+        print(f"weather.cgi: {step} failed: {e!r}", file=sys.stderr)
         stale = _cache_read(path, CACHE_GRACE)
         if stale:
             return _serve_cached(stale[0], ["Cache-Control: max-age=60",
